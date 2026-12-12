@@ -1,8 +1,11 @@
 import hashlib
 import json
 import time
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+import pytest
 
-from app.db import connect
+from app.db import connect, transaction
 from app.security import sign_payload
 from app.ledger import create_account, get_account
 
@@ -294,3 +297,146 @@ def test_webhook_rejects_non_object_json(client):
     )
 
     assert response.status_code == 400
+
+def test_concurrent_cashouts_cannot_overspend(client):
+    create_account("race_account", "USD", 5000)
+
+    def send_request(index):
+        return client.post(
+            "/v1/cash-out/upload",
+            data={
+                "account_id": "race_account",
+                "amount": "20.00",
+                "currency": "USD"
+            },
+            headers={"Idempotency-Key": f"race-key-{index:04d}"},
+            files={
+                "document": (
+                    "invoice.pdf",
+                    b"concurrent-test",
+                    "application/pdf"
+                )
+            }
+        )
+
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        responses = list(executor.map(send_request, range(8)))
+
+    statuses = [response.status_code for response in responses]
+
+    assert statuses.count(202) == 2
+    assert statuses.count(409) == 6
+
+    account = get_account("race_account")
+    assert account["available"] == 1000
+    assert account["held"] == 4000
+
+    db = connect()
+    try:
+        payout_count = db.execute(
+            "SELECT COUNT(*) FROM payouts WHERE account_id = ?",
+            ("race_account",)
+        ).fetchone()[0]
+
+        ledger_count = db.execute(
+            """SELECT COUNT(*) FROM ledger_entries
+            WHERE account_id = ? AND entry_type = 'HOLD'""",
+            ("race_account",)
+        ).fetchone()[0]
+
+        assert payout_count == 2
+        assert ledger_count == 2
+    finally:
+        db.close()
+
+
+def test_concurrent_same_idempotency_key_creates_one_payout(client):
+    def send_request(_):
+        return client.post(
+            "/v1/cash-out/upload",
+            data={
+                "account_id": "test_account",
+                "amount": "100.00",
+                "currency": "USD"
+            },
+            headers={"Idempotency-Key": "concurrent-same-key"},
+            files={
+                "document": (
+                    "invoice.pdf",
+                    b"same-concurrent-document",
+                    "application/pdf"
+                )
+            }
+        )
+
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        responses = list(executor.map(send_request, range(8)))
+
+    statuses = [response.status_code for response in responses]
+
+    assert statuses.count(202) == 1
+    assert statuses.count(200) == 7
+
+    payout_ids = {response.json()["payout_id"] for response in responses}
+    assert len(payout_ids) == 1
+
+    account = get_account("test_account")
+    assert account["available"] == 990000
+    assert account["held"] == 10000
+
+    db = connect()
+    try:
+        count = db.execute(
+            "SELECT COUNT(*) FROM payouts WHERE idempotency_key = ?",
+            ("concurrent-same-key",)
+        ).fetchone()[0]
+        assert count == 1
+    finally:
+        db.close()
+
+
+def test_database_rejects_negative_account_balance(client):
+    db = connect()
+    try:
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute(
+                "UPDATE accounts SET available = -1 WHERE account_id = ?",
+                ("test_account",)
+            )
+    finally:
+        db.close()
+
+    account = get_account("test_account")
+    assert account["available"] == 1000000
+
+
+def test_database_enforces_ledger_payout_foreign_key(client):
+    db = connect()
+    try:
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute(
+                """INSERT INTO ledger_entries
+                (payout_id, account_id, entry_type, amount, currency)
+                VALUES (?, ?, ?, ?, ?)""",
+                ("po_missing", "test_account", "HOLD", 100, "USD")
+            )
+    finally:
+        db.close()
+
+
+def test_transaction_rolls_back_on_exception(client):
+    original = get_account("test_account")
+
+    with pytest.raises(RuntimeError):
+        with transaction() as db:
+            db.execute(
+                """UPDATE accounts
+                SET available = available - 100
+                WHERE account_id = ?""",
+                ("test_account",)
+            )
+            raise RuntimeError("Simulated transaction failure")
+
+    account = get_account("test_account")
+    assert account["available"] == original["available"]
+    assert account["held"] == original["held"]
