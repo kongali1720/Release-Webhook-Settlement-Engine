@@ -440,3 +440,104 @@ def test_transaction_rolls_back_on_exception(client):
     account = get_account("test_account")
     assert account["available"] == original["available"]
     assert account["held"] == original["held"]
+
+def test_concurrent_webhooks_finalize_payout_once(client):
+    payout = submit(client).json()
+
+    def send_event(event_id):
+        return webhook(
+            client,
+            payout["payout_id"],
+            "SETTLED",
+            event_id
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        responses = list(executor.map(
+            send_event,
+            ["concurrent-event-a", "concurrent-event-b"]
+        ))
+
+    statuses = sorted(response.status_code for response in responses)
+
+    assert statuses == [200, 409]
+
+    account = get_account("test_account")
+    assert account["available"] == 990000
+    assert account["held"] == 0
+
+    db = connect()
+    try:
+        payout_row = db.execute(
+            "SELECT status FROM payouts WHERE payout_id = ?",
+            (payout["payout_id"],)
+        ).fetchone()
+
+        event_count = db.execute(
+            "SELECT COUNT(*) FROM webhook_events"
+        ).fetchone()[0]
+
+        settlement_count = db.execute(
+            """SELECT COUNT(*) FROM ledger_entries
+            WHERE payout_id = ? AND entry_type = 'SETTLE_DEBIT'""",
+            (payout["payout_id"],)
+        ).fetchone()[0]
+    finally:
+        db.close()
+
+    assert payout_row["status"] == "SETTLED"
+    assert event_count == 1
+    assert settlement_count == 1
+
+
+def test_webhook_failure_rolls_back_settlement_and_event(client):
+    payout = submit(client).json()
+
+    db = connect()
+    try:
+        db.execute(
+            """
+            CREATE TRIGGER reject_webhook_event
+            BEFORE INSERT ON webhook_events
+            BEGIN
+                SELECT RAISE(ABORT, 'simulated event persistence failure');
+            END
+            """
+        )
+    finally:
+        db.close()
+
+    with pytest.raises(sqlite3.IntegrityError):
+        webhook(
+            client,
+            payout["payout_id"],
+            "SETTLED",
+            "rollback-event-001"
+        )
+
+    account = get_account("test_account")
+    assert account["available"] == 990000
+    assert account["held"] == 10000
+
+    db = connect()
+    try:
+        payout_row = db.execute(
+            "SELECT status FROM payouts WHERE payout_id = ?",
+            (payout["payout_id"],)
+        ).fetchone()
+
+        event_count = db.execute(
+            "SELECT COUNT(*) FROM webhook_events"
+        ).fetchone()[0]
+
+        settlement_count = db.execute(
+            """SELECT COUNT(*) FROM ledger_entries
+            WHERE payout_id = ? AND entry_type = 'SETTLE_DEBIT'""",
+            (payout["payout_id"],)
+        ).fetchone()[0]
+    finally:
+        db.close()
+
+    assert payout_row["status"] == "PENDING_SETTLEMENT"
+    assert event_count == 0
+    assert settlement_count == 0
