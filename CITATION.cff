@@ -1,0 +1,11 @@
+cff-version: 1.2.0
+message: "If you use this project, please cite it."
+type: software
+title: "Release Webhook Settlement Engine"
+version: "1.0.0"
+date-released: "2026-12-12"
+authors:
+  - family-names: "Kongali1720"
+    given-names: "Kong Ali"
+repository-code: "https://github.com/kongali1720/Release-Webhook-Settlement-Engine"
+license: MIT

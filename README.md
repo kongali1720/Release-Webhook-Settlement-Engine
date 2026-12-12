@@ -160,18 +160,30 @@ These are standards references, not evidence of actual bank or payment network i
 - [ ] Role-based access control.
 - [ ] Document scanning and retention.
 
-## Support the Project
+---
 
-Your support helps maintain open-source development, improve documentation, strengthen security testing, and build new engineering tools.
+## ☕ Support the Project
 
-**BUILD · SECURE · ANALYZE · INNOVATE**
+If this project has helped your research, learning, or security operations, consider supporting its continued development.
 
-<p align="center">
-  <strong>KONGALI1720 — Open Source Ecosystem</strong><br>
-  <a href="https://github.com/kongali1720">GitHub: @kongali1720</a>
-</p>
+<div align="center">
+
+<a href="https://www.paypal.com/paypalme/bungtempong99">
+<img src="https://img.shields.io/badge/☕-Support_Development-FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=000000">
+</a>
+
+</div>
+
+Your support helps sustain development, improve documentation,
+maintain existing projects, build new tools, and dedicate more time
+to open-source work.
 
 ---
-<p align="center">
-  <sub>Release Webhook Settlement Engine · v1.0.0</sub>
-</p>
+
+<div align="center">
+
+### BUILD · SECURE · ANALYZE · INNOVATE
+
+**KONGALI1720 — Open Source Ecosystem**
+
+</div>

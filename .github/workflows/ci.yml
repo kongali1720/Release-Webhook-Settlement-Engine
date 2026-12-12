@@ -1,0 +1,42 @@
+name: Release Webhook Settlement Engine CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  validation:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Validate Python Syntax
+        run: |
+          python -m compileall -q . \
+            --invalidation-mode checked-hash
+
+      - name: Run Tests When Available
+        run: |
+          if [ -d tests ]; then
+            python -m pip install pytest
+            python -m pytest -v
+          else
+            echo "No tests directory yet."
+          fi
+
+      - name: Validate README
+        run: |
+          test -s README.md
+          grep -q "Support the Project" README.md
