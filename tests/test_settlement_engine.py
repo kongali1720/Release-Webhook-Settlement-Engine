@@ -4,7 +4,7 @@ import time
 
 from app.db import connect
 from app.security import sign_payload
-from app.ledger import get_account
+from app.ledger import create_account, get_account
 
 def submit(client, key="request-0001", amount="100.00"):
     return client.post(
@@ -199,3 +199,98 @@ def test_webhook_cannot_finalize_twice_with_new_event(client):
 
     assert first.status_code == 200
     assert second.status_code == 409
+
+def test_idr_uses_zero_decimal_minor_units(client):
+    create_account("idr_account", "IDR", 1000000)
+
+    response = client.post(
+        "/v1/cash-out/upload",
+        data={
+            "account_id": "idr_account",
+            "amount": "1500",
+            "currency": "IDR"
+        },
+        headers={"Idempotency-Key": "idr-request-0001"},
+        files={"document": ("invoice.pdf", b"test", "application/pdf")}
+    )
+
+    assert response.status_code == 202
+    data = response.json()
+    assert data["amount"] == "1500"
+    assert data["currency"] == "IDR"
+
+    db = connect()
+    try:
+        row = db.execute(
+            "SELECT amount FROM payouts WHERE payout_id = ?",
+            (data["payout_id"],)
+        ).fetchone()
+        assert row["amount"] == 1500
+    finally:
+        db.close()
+
+
+def test_jpy_uses_zero_decimal_minor_units(client):
+    create_account("jpy_account", "JPY", 1000000)
+
+    response = client.post(
+        "/v1/cash-out/upload",
+        data={
+            "account_id": "jpy_account",
+            "amount": "2500",
+            "currency": "JPY"
+        },
+        headers={"Idempotency-Key": "jpy-request-0001"},
+        files={"document": ("invoice.pdf", b"test", "application/pdf")}
+    )
+
+    assert response.status_code == 202
+    data = response.json()
+    assert data["amount"] == "2500"
+    assert data["currency"] == "JPY"
+
+    db = connect()
+    try:
+        row = db.execute(
+            "SELECT amount FROM payouts WHERE payout_id = ?",
+            (data["payout_id"],)
+        ).fetchone()
+        assert row["amount"] == 2500
+    finally:
+        db.close()
+
+
+def test_idr_fractional_amount_is_rejected(client):
+    response = client.post(
+        "/v1/cash-out/upload",
+        data={
+            "account_id": "test_account",
+            "amount": "100.50",
+            "currency": "IDR"
+        },
+        headers={"Idempotency-Key": "idr-fraction-001"},
+        files={"document": ("invoice.pdf", b"test", "application/pdf")}
+    )
+
+    assert response.status_code == 400
+
+
+def test_webhook_rejects_non_object_json(client):
+    raw = b"[]"
+    ts = str(int(time.time()))
+
+    response = client.post(
+        "/v1/webhooks/provider-status",
+        content=raw,
+        headers={
+            "X-Timestamp": ts,
+            "X-Signature-256": sign_payload(
+                "test-secret-that-is-at-least-32-characters",
+                ts,
+                raw
+            ),
+            "Content-Type": "application/json"
+        }
+    )
+
+    assert response.status_code == 400

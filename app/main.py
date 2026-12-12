@@ -2,8 +2,9 @@ import hashlib
 import json
 import os
 import re
+from contextlib import asynccontextmanager
 import uuid
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation
 
 from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile, Request
 from fastapi.responses import JSONResponse
@@ -13,37 +14,47 @@ from app.idempotency import fingerprint, get_existing, save_response
 from app.security import verify_signature
 
 MAX_FILE_BYTES = 5 * 1024 * 1024
-ALLOWED_CURRENCIES = {"USD", "EUR", "GBP", "IDR", "JPY"}
+CURRENCY_PRECISION = {"USD": 2, "EUR": 2, "GBP": 2, "IDR": 0, "JPY": 0}
+ALLOWED_CURRENCIES = set(CURRENCY_PRECISION)
 ALLOWED_STATUSES = {"SETTLED", "REJECTED", "FAILED"}
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    init_db()
+    yield
 
 app = FastAPI(
     title="Release Webhook Settlement Engine",
     version="1.0.0",
-    description="Transactional cash-out and provider webhook reference API."
+    description="Transactional cash-out and provider webhook reference API.",
+    lifespan=lifespan,
 )
 
-@app.on_event("startup")
-def startup():
-    init_db()
-
-def to_minor_units(value):
+def to_minor_units(value, currency):
     try:
         amount = Decimal(str(value))
-    except InvalidOperation:
+    except (InvalidOperation, ValueError):
         raise HTTPException(400, "Invalid amount")
 
     if not amount.is_finite() or amount <= 0:
         raise HTTPException(400, "Amount must be positive and finite")
 
-    if amount.as_tuple().exponent < -2:
-        raise HTTPException(400, "Maximum precision is two decimals")
+    precision = CURRENCY_PRECISION[currency]
 
-    return int(
-        (amount * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
-    )
+    if amount.as_tuple().exponent < -precision:
+        raise HTTPException(
+            400,
+            f"Maximum precision for {currency} is {precision} decimals"
+        )
 
-def money(value):
-    return f"{Decimal(value) / 100:.2f}"
+    scale = 10 ** precision
+    return int(amount * scale)
+
+
+def money(value, currency):
+    precision = CURRENCY_PRECISION[currency]
+    scale = Decimal(10 ** precision)
+    return f"{Decimal(value) / scale:.{precision}f}"
 
 @app.get("/health")
 def health():
@@ -68,7 +79,7 @@ async def cash_out_upload(
     if currency not in ALLOWED_CURRENCIES:
         raise HTTPException(400, "Unsupported currency")
 
-    amount_minor = to_minor_units(amount)
+    amount_minor = to_minor_units(amount, currency)
 
     digest = hashlib.sha256()
     total = 0
@@ -103,7 +114,7 @@ async def cash_out_upload(
     response = {
         "payout_id": payout_id,
         "status": "PENDING_SETTLEMENT",
-        "amount": money(amount_minor),
+        "amount": money(amount_minor, currency),
         "currency": currency,
         "document_sha256": document_hash
     }
@@ -174,11 +185,11 @@ def get_payout(payout_id: str):
         ).fetchall()
 
         result = dict(payout)
-        result["amount"] = money(result["amount"])
+        result["amount"] = money(result["amount"], result["currency"])
         result["ledger"] = [
             {
                 **dict(entry),
-                "amount": money(entry["amount"])
+                "amount": money(entry["amount"], entry["currency"])
             }
             for entry in entries
         ]
@@ -200,8 +211,11 @@ async def provider_event(
 
     try:
         payload = json.loads(raw_body)
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, UnicodeDecodeError):
         raise HTTPException(400, "Invalid JSON")
+
+    if not isinstance(payload, dict):
+        raise HTTPException(400, "Webhook payload must be a JSON object")
 
     event_id = payload.get("event_id")
     payout_id = payload.get("payout_id")
@@ -212,10 +226,12 @@ async def provider_event(
     ):
         raise HTTPException(400, "Invalid event ID")
 
-    if not isinstance(payout_id, str):
+    if not isinstance(payout_id, str) or not re.fullmatch(
+        r"po_[a-f0-9]{32}", payout_id
+    ):
         raise HTTPException(400, "Invalid payout ID")
 
-    if status not in ALLOWED_STATUSES:
+    if not isinstance(status, str) or status not in ALLOWED_STATUSES:
         raise HTTPException(400, "Unsupported settlement status")
 
     payload_hash = hashlib.sha256(raw_body).hexdigest()
