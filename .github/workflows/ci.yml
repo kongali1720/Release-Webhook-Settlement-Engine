@@ -2,7 +2,7 @@ name: Release Webhook Settlement Engine CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "feature/**"]
   pull_request:
     branches: [main]
 
@@ -10,33 +10,31 @@ permissions:
   contents: read
 
 jobs:
-  validation:
+  test:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout Repository
+      - name: Checkout
         uses: actions/checkout@v7
 
       - name: Setup Python
         uses: actions/setup-python@v7
         with:
           python-version: "3.12"
+          cache: "pip"
 
-      - name: Validate Python Syntax
+      - name: Install Dependencies
         run: |
-          python -m compileall -q . \
-            --invalidation-mode checked-hash
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
 
-      - name: Run Tests When Available
-        run: |
-          if [ -d tests ]; then
-            python -m pip install pytest
-            python -m pytest -v
-          else
-            echo "No tests directory yet."
-          fi
+      - name: Compile Python
+        run: python -m compileall -q app tests scripts
+
+      - name: Run Tests
+        env:
+          PROVIDER_WEBHOOK_SECRET: ci-test-secret-at-least-32-characters
+        run: pytest -v --tb=short
 
       - name: Validate README
-        run: |
-          test -s README.md
-          grep -q "Support the Project" README.md
+        run: test -s README.md

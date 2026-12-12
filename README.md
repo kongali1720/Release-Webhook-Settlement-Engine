@@ -151,9 +151,14 @@ These are standards references, not evidence of actual bank or payment network i
 
 ## Development Roadmap
 
-- [ ] Durable database integration.
-- [ ] Atomic ledger transactions.
-- [ ] Provider adapter integration.
+- [x] SQLite transactional ledger foundation.
+- [x] Atomic HOLD / RELEASE / SETTLE_DEBIT operations.
+- [x] Idempotency key and payload fingerprint foundation.
+- [x] HMAC-SHA256 timestamp verification and event deduplication.
+- [x] FastAPI cash-out and provider webhook endpoints.
+- [x] Automated settlement and security tests.
+- [ ] PostgreSQL production database migration.
+- [ ] External provider adapter integration.
 - [ ] Settlement reconciliation.
 - [ ] Advanced security testing.
 - [ ] Audit logging and observability.
