@@ -1,4 +1,4 @@
-fastapi>=0.115,<1.0
+fastapi>=0.168.1,<1.0
 uvicorn[standard]>=0.30
 python-multipart>=0.0.18
 pytest>=8.0
